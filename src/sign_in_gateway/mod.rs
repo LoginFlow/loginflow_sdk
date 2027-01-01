@@ -1,5 +1,5 @@
-//! A product's API receives the sign-in of its own apps at its own address and forwards it to
-//! LoginFlow.
+//! A product's API receives, at its own address, the sign-in and account calls of its own apps and
+//! forwards them to LoginFlow: the apps never call it.
 //!
 //! [`SignInGateway`] is not an open proxy: it forwards the closed table of [`GatewayRoute::all`],
 //! always to the configured LoginFlow, with the headers of a closed list. LoginFlow admits the

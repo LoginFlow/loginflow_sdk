@@ -189,7 +189,8 @@ impl SignInGateway {
         request: &GatewayRequest,
         token: &str,
     ) -> Result<GatewayReply, GatewayFailure> {
-        let mut url = self.upstream(route.path());
+        // `GatewayRoute::find` admitted this exact path.
+        let mut url = self.upstream(&request.path);
         if route.input == RouteInput::Query {
             url.set_query(request.query.as_deref());
         }
@@ -198,7 +199,7 @@ impl SignInGateway {
             .http
             .request(route.method().clone(), url)
             .headers(forwarded_headers(request, token)?);
-        if route.input == RouteInput::Form {
+        if matches!(route.input, RouteInput::Form | RouteInput::Json) {
             outgoing = outgoing.body(request.body.clone());
         }
 
@@ -280,10 +281,18 @@ fn check_input(route: &GatewayRoute, request: &GatewayRequest) -> Result<(), Gat
     if request.body.len() > GATEWAY_REQUEST_BODY_LIMIT {
         return Err(GatewayFailure::RequestTooLarge);
     }
-    if route.input == RouteInput::Form && !is_utf8_form(&request.headers) {
+    if route.input == RouteInput::Form
+        && !is_declared_in_utf8(&request.headers, "application/x-www-form-urlencoded")
+    {
         return Err(GatewayFailure::InvalidRequest(
             "the body must be a UTF-8 form",
         ));
+    }
+    if route.input == RouteInput::Json
+        && !request.body.is_empty()
+        && !is_declared_in_utf8(&request.headers, "application/json")
+    {
+        return Err(GatewayFailure::InvalidRequest("the body must be JSON"));
     }
     if route.path() == TOKEN_PATH {
         check_grant(&request.body)?;
@@ -291,9 +300,9 @@ fn check_input(route: &GatewayRoute, request: &GatewayRequest) -> Result<(), Gat
     Ok(())
 }
 
-/// Whether the body is declared, once, as a form in UTF-8. LoginFlow decodes it with the declared
+/// Whether the body is declared, once, as `kind` in UTF-8. LoginFlow decodes it with the declared
 /// charset: another one would let `grant_type` read differently there than here.
-fn is_utf8_form(headers: &HeaderMap) -> bool {
+fn is_declared_in_utf8(headers: &HeaderMap, kind: &str) -> bool {
     let mut declared = headers.get_all(CONTENT_TYPE).iter();
     let (Some(content_type), None) = (declared.next(), declared.next()) else {
         return false;
@@ -302,10 +311,9 @@ fn is_utf8_form(headers: &HeaderMap) -> bool {
         return false;
     };
     let mut parts = content_type.split(';').map(str::trim);
-    let is_form = parts
+    parts
         .next()
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("application/x-www-form-urlencoded"));
-    is_form
+        .is_some_and(|declared| declared.eq_ignore_ascii_case(kind))
         && parts
             .filter_map(|parameter| parameter.split_once('='))
             .filter(|(name, _)| name.trim().eq_ignore_ascii_case("charset"))

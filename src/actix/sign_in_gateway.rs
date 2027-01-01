@@ -17,7 +17,9 @@ use crate::sign_in_gateway::{
 
 impl PermissionRouter {
     /// Declare every route of the sign-in gateway, all public: [`GatewayRoute::all`], forwarded to
-    /// LoginFlow, and [`GATEWAY_DISCOVERY_PATH`] with the product's addresses.
+    /// LoginFlow, and [`GATEWAY_DISCOVERY_PATH`] with the product's addresses. Call it before the
+    /// product's own routes: actix serves the first pattern that matches, and a `/v1/user/{id}` of
+    /// the product would hide `/v1/user/passkeys`.
     ///
     /// `client_ip` returns the address of the person's device as the product's trusted edge states
     /// it, and `None` when it cannot tell: nothing is forwarded then (`502`, logged as an error).
@@ -95,7 +97,7 @@ async fn read_request(
     let query = request.query_string();
     Ok(GatewayRequest {
         method: route.method().clone(),
-        path: route.path().to_string(),
+        path: request.path().to_string(),
         query: (!query.is_empty()).then(|| query.to_string()),
         headers: read_headers(request),
         body: body.to_vec(),
@@ -120,10 +122,11 @@ fn read_headers(request: &HttpRequest) -> HeaderMap {
 }
 
 fn actix_method(method: &GatewayMethod) -> Method {
-    if method == GatewayMethod::GET {
-        Method::GET
-    } else {
-        Method::POST
+    match *method {
+        GatewayMethod::GET => Method::GET,
+        GatewayMethod::PATCH => Method::PATCH,
+        GatewayMethod::DELETE => Method::DELETE,
+        _ => Method::POST,
     }
 }
 

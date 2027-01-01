@@ -151,14 +151,23 @@ async fn serves_every_route_of_the_gateway() {
     let server = login_flow(|_| Reply::ok("{}")).await;
     for route in GatewayRoute::all() {
         let method = Method::from_bytes(route.method().as_str().as_bytes()).expect("method");
-        let uri = format!("{}?client_id=app", route.path());
-        let request = post(&uri, REFRESH).method(method);
+        let path = route
+            .path()
+            .replace("{id}", "k-1")
+            .replace("{request_id}", "k-1")
+            .replace("{principal_id}", "k-1")
+            .replace("{assignment_id}", "k-1");
+        let uri = format!("{path}?client_id=app");
+        let mut request = post(&uri, REFRESH).method(method);
+        if path.starts_with("/v1/") {
+            request = request.insert_header(("Content-Type", "application/json"));
+        }
 
         let (response, _) = send(&server, request).await;
 
         assert_eq!(response.status(), StatusCode::OK, "{uri}");
         let last = server.last();
-        assert_eq!(last.path(), route.path());
+        assert_eq!(last.path(), path);
         assert_eq!(last.method, route.method().as_str());
     }
     let options = forwarded(&server)

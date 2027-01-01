@@ -2,8 +2,8 @@
 
 ## 0.29.0
 
-Sign-in gateway: a product's API can receive the sign-in of its own apps at its own address and
-forward it to LoginFlow. Shares `major.minor` with `loginflow_api` 0.29 (API 0.29.x ↔ SDK
+Sign-in gateway: a product's API receives the sign-in and the account calls of its own apps at its
+own address and forwards them to LoginFlow, so the apps never call it. Shares `major.minor` with `loginflow_api` 0.29 (API 0.29.x ↔ SDK
 0.29.x), the first server that admits a gateway; 0.25 to 0.28 have no SDK release. Everything
 else works against the same servers as 0.24. Guide:
 [docs/15-sign-in-gateway.md](docs/15-sign-in-gateway.md).
@@ -12,8 +12,8 @@ else works against the same servers as 0.24. Guide:
 - `SignInGateway::new(config, client_id, client_secret)`, `forward(GatewayRequest) ->
   GatewayReply` and `discovery() -> GatewayReply`. It forwards the closed table of
   `GatewayRoute::all()` (`token`, `authorize-challenge`, `revoke`, `userinfo`, `organizations`,
-  `device-logout`, `logout-everywhere`, `login-options`, `jwks`), always to the configured
-  LoginFlow. `client_credentials`, `introspect`, `authorize` and `end-session` are not forwarded.
+  `device-logout`, `logout-everywhere`, `login-options`, `jwks`; and the account routes under
+  `/v1/user`, `/v1/app` and account recovery), always to the configured LoginFlow. `client_credentials`, `introspect`, `authorize` and `end-session` are not forwarded.
 - The client's address is a typed `IpAddr` the product supplies: the SDK never reads it from a
   header.
 - Only the headers of a closed list travel, in both directions. `LoginFlow-Gateway-*` headers sent

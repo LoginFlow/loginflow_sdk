@@ -1,9 +1,12 @@
 # 15. Sign-in gateway
 
-With `SignInGateway` a product's apps sign in at the product's own address
-(`https://api.your-product.example/oauth2/...`) and the product's API forwards each request to
-LoginFlow. Without it, the apps call LoginFlow directly. Both work at the same time: an app
-already published keeps calling LoginFlow.
+A product's apps never call LoginFlow. They call the product's own address
+(`https://api.your-product.example/oauth2/...`, `/v1/user/...`, `/v1/app/...`) and its API forwards
+each request with `SignInGateway`. An app published before this rule calls LoginFlow directly and
+keeps working while the product moves.
+
+It costs no security: the device keeps its keys and signs every passkey and DPoP proof, and
+LoginFlow verifies them as always. The product can forward a proof, never make one.
 
 It is not an open proxy. It forwards a closed table of routes, always to the LoginFlow of the
 configuration, with a closed list of headers.
@@ -64,7 +67,8 @@ App::new()
 
 `sign_in_gateway` declares every route of the next table as public: a person who is signing in has
 no access token for the product yet. The routes that do take a token (`userinfo`, `organizations`,
-`logout-everywhere`) are authenticated by LoginFlow.
+`logout-everywhere` and the account routes) are authenticated by LoginFlow. Call it before the
+product's own routes: a `/v1/user/{id}` of the product declared first would hide `/v1/user/passkeys`.
 
 Register the router at the root of the host. Under a prefix, the proof's `htu` would not match.
 
@@ -81,6 +85,15 @@ Register the router at the root of the host. Under a prefix, the proof's `htu` w
 | `GET` | `/oauth2/organizations` |
 | `GET` | `/oauth2/login-options` |
 | `GET` | `/oauth2/jwks` |
+| `POST` | `/v1/user/change-password` |
+| `GET`, `POST`, `PATCH`, `DELETE` | `/v1/user/passkeys`, `/enroll/start`, `/enroll/finish`, `/{id}` |
+| `GET`, `POST` | `/v1/user/totp/status`, `/setup`, `/verify-setup`, `/disable`, `/recovery-codes` |
+| `GET`, `POST` | `/v1/user/device-push/pending`, `/{request_id}/approve`, `/deny` |
+| `POST` | `/v1/user/device-qr/{request_id}/details`, `/approve`, `/deny` |
+| `GET`, `POST`, `DELETE` | `/v1/app/members`, `/grantable-roles`, `/invitations`, assignments |
+| `POST` | `/v1/app/email-change`, `/confirm` |
+| `GET`, `PATCH` | `/v1/app/profile` |
+| `POST` | `/v1/public/auth/request-account-recovery` |
 
 `GET /.well-known/openid-configuration` is answered by the gateway ([below](#discovery)).
 
@@ -91,8 +104,11 @@ Not forwarded:
   directly.
 - `/oauth2/authorize` and `/oauth2/end-session`: browser pages, which need LoginFlow's own address
   and cookies.
-- `/v1/...`: registering a passkey, TOTP enrollment, changing a password or an email and approving
-  a sign-in on another device keep calling LoginFlow directly.
+- Anything else under `/v1/`: the panel (`/v1/control`), the machine routes (`/v1/service`) and the
+  consents of third-party clients.
+
+An account call carries the person's own LoginFlow token, bound to their device. Its body is JSON or
+nothing, and an id in its path takes letters, digits, `-`, `_`, `.` and `~` only.
 
 **Headers sent to LoginFlow:** `DPoP`, `Authorization`, `Origin`, `User-Agent`, `Content-Type` and
 `Accept` of the app, plus `LoginFlow-Gateway-Token` and `LoginFlow-Gateway-Client-IP` of the
@@ -134,7 +150,7 @@ fn client_ip(request: &HttpRequest) -> Option<IpAddr> {
 | LoginFlow answered about the sign-in, success or error | Its status and body, untouched |
 | A route or method outside the table (calling `forward` directly) | `404 not_found` |
 | A body over 16 KiB (`GATEWAY_REQUEST_BODY_LIMIT`) | `413 request_too_large` |
-| A body that is not a UTF-8 form, or `grant_type` absent or repeated | `400 invalid_request` |
+| A body that is not the UTF-8 form or JSON its route takes, or `grant_type` absent or repeated | `400 invalid_request` |
 | `grant_type=client_credentials` | `400 unsupported_grant_type` |
 | The deadline ran out | `504 gateway_timeout` |
 | LoginFlow refused the gateway, is unreachable, redirected or answered too much; the client's address is unknown | `502 bad_gateway` |
@@ -220,7 +236,7 @@ expects it. The app needs a separate setting for that address, and must keep com
 document's `issuer` with the configured issuer. The rest follows from the document: the app calls
 the endpoints it lists and signs each proof for the address it calls.
 
-An app without that setting keeps calling LoginFlow directly, and keeps working.
+An app without that setting still calls LoginFlow directly: it is the one to move.
 
 Nothing else moves: the relying party of the passkeys, the OAuth client, its redirect URIs and the
 browser sign-in are the same. After a browser sign-in only the code exchange goes through the
@@ -234,7 +250,7 @@ must not send a `DPoP-Nonce` of its own on `/oauth2`.
 The product's API sees passwords, codes and tokens while it forwards them. The gateway does not
 keep or log them: `Debug` of `GatewayRequest` and `GatewayReply` omits query, headers and body,
 and the log lines carry only the route, the status and an error code. The product must do its
-part:
+part, on `/oauth2` and on the forwarded `/v1` routes:
 
 - no request or response bodies in the access log, nor the headers `Authorization`, `DPoP` and
   `LoginFlow-Gateway-Token`, nor the query string;

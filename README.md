@@ -638,9 +638,11 @@ needs it sends its own proof). The secret lives in a `ClientSecret` (wiped from 
 
 ## 6e. Sign-in gateway
 
-By default a product's apps sign in against LoginFlow's address. With `SignInGateway` they do it
-at the product's own (`https://api.your-product.example/oauth2/...`) and the product's API
-forwards each request to LoginFlow. Requires LoginFlow 0.29.
+**A product's apps never call LoginFlow: they call the product's API, and it forwards to LoginFlow
+with `SignInGateway`**, both the sign-in (`https://api.your-product.example/oauth2/...`) and the
+person's own account (passkeys, TOTP, password, email, profile, members). The device keeps its keys
+and LoginFlow keeps verifying everything: passkeys, DPoP proofs, codes and tokens. Requires LoginFlow
+0.29.
 
 ```rust,ignore
 use loginflow_sdk::{LoginFlowConfig, SignInGateway};
@@ -737,7 +739,7 @@ The `/oauth2/token`, `/oauth2/introspect` and `/.well-known/*` endpoints sit out
 | `AccessCodesClient::issue` / `list` | `POST` / `GET /v1/service/access-codes[?external_subject=]` |
 | `AccessCodesClient::revoke` | `DELETE /v1/service/access-codes/{id}` |
 | `AccessCodesClient::revoke_subject_sessions` | `POST /v1/service/access-subjects/revoke` |
-| `SignInGateway::forward` | the routes of `GatewayRoute::all()` under `/oauth2/` |
+| `SignInGateway::forward` | the routes of `GatewayRoute::all()` |
 | `SignInGateway::discovery` | `GET /.well-known/openid-configuration` |
 | `verify_logout_token` / `TokenVerifier` / `AccessClaims::require_recent_auth` | local verification (no HTTP call, except overage introspection) |
 

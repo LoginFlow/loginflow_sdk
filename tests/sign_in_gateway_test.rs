@@ -219,6 +219,18 @@ async fn states_an_ipv6_address_and_unwraps_an_ipv4_mapped_one() {
     assert_eq!(stated, ["2001:db8::1", "203.0.113.7"]);
 }
 
+/// A path of `pattern`, with an id in place of its `{parameter}`.
+fn address_of(pattern: &str) -> String {
+    pattern
+        .split('/')
+        .map(|segment| match segment.starts_with('{') {
+            true => "0f3c9a1e-77",
+            false => segment,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 #[tokio::test]
 async fn forwards_exactly_the_routes_of_the_contract() {
     let contract = [
@@ -232,6 +244,33 @@ async fn forwards_exactly_the_routes_of_the_contract() {
         ("GET", "/oauth2/userinfo"),
         ("POST", "/oauth2/userinfo"),
         ("POST", "/oauth2/authorize-challenge"),
+        ("POST", "/v1/public/auth/request-account-recovery"),
+        ("POST", "/v1/user/change-password"),
+        ("GET", "/v1/user/passkeys"),
+        ("POST", "/v1/user/passkeys/enroll/start"),
+        ("POST", "/v1/user/passkeys/enroll/finish"),
+        ("PATCH", "/v1/user/passkeys/{id}"),
+        ("DELETE", "/v1/user/passkeys/{id}"),
+        ("GET", "/v1/user/totp/status"),
+        ("POST", "/v1/user/totp/setup"),
+        ("POST", "/v1/user/totp/verify-setup"),
+        ("POST", "/v1/user/totp/disable"),
+        ("POST", "/v1/user/totp/recovery-codes"),
+        ("POST", "/v1/user/device-qr/{request_id}/details"),
+        ("POST", "/v1/user/device-qr/{request_id}/approve"),
+        ("POST", "/v1/user/device-qr/{request_id}/deny"),
+        ("GET", "/v1/user/device-push/pending"),
+        ("POST", "/v1/user/device-push/{request_id}/approve"),
+        ("POST", "/v1/user/device-push/{request_id}/deny"),
+        ("GET", "/v1/app/members"),
+        ("GET", "/v1/app/members/grantable-roles"),
+        ("POST", "/v1/app/members/invitations"),
+        ("POST", "/v1/app/members/{principal_id}/assignments"),
+        ("DELETE", "/v1/app/members/assignments/{assignment_id}"),
+        ("POST", "/v1/app/email-change"),
+        ("POST", "/v1/app/email-change/confirm"),
+        ("GET", "/v1/app/profile"),
+        ("PATCH", "/v1/app/profile"),
     ];
     let table: Vec<_> = GatewayRoute::all()
         .iter()
@@ -241,28 +280,36 @@ async fn forwards_exactly_the_routes_of_the_contract() {
 
     let server = login_flow(|_| Reply::ok("{}")).await;
     let gateway = gateway_for(&server);
-    for (method, path) in contract {
+    for (method, pattern) in contract {
+        let path = &address_of(pattern);
         let mut app_request = form(path, "grant_type=authorization_code");
+        if path.starts_with("/v1/") {
+            app_request.headers = headers(&[("content-type", "application/json")]);
+        }
         app_request.method = method.parse().expect("method");
         app_request.query = Some("client_id=app".into());
         assert_eq!(gateway.forward(app_request).await.status, StatusCode::OK);
         let last = server.last();
-        assert_eq!((last.method.as_str(), last.path()), (method, path));
+        assert_eq!((last.method.as_str(), last.path()), (method, path.as_str()));
         // Only the part the route reads travels.
         assert_eq!(
             last.target.contains('?'),
-            path == "/oauth2/login-options",
+            matches!(
+                pattern,
+                "/oauth2/login-options" | "/v1/app/members" | "/v1/app/members/grantable-roles"
+            ),
             "{path}"
         );
-        let takes_form = !last.body.is_empty();
-        let expected = matches!(
-            path,
+        let takes_body = !last.body.is_empty();
+        let is_account_write = path.starts_with("/v1/") && matches!(method, "POST" | "PATCH");
+        let takes_form = matches!(
+            pattern,
             "/oauth2/token"
                 | "/oauth2/revoke"
                 | "/oauth2/device-logout"
                 | "/oauth2/authorize-challenge"
         );
-        assert_eq!(takes_form, expected, "{path}");
+        assert_eq!(takes_body, takes_form || is_account_write, "{path}");
     }
 }
 
@@ -282,7 +329,15 @@ async fn refuses_every_other_route_without_calling_loginflow() {
         (Method::POST, "//oauth2/token"),
         (Method::POST, "/oauth2/%74oken"),
         (Method::POST, "/oauth2/revoke/../introspect"),
-        (Method::GET, "/v1/user/passkeys"),
+        (Method::GET, "/v1/user/consents"),
+        (Method::DELETE, "/v1/user/passkeys"),
+        (Method::DELETE, "/v1/user/passkeys/"),
+        (Method::DELETE, "/v1/user/passkeys/a/b"),
+        (Method::DELETE, "/v1/user/passkeys/.."),
+        (Method::DELETE, "/v1/user/passkeys/..%2F..%2Fcontrol"),
+        (Method::DELETE, "/v1/user/passkeys/a;b"),
+        (Method::GET, "/v1/control/companies"),
+        (Method::GET, "/v1/service/users"),
         (Method::GET, "https://elsewhere.test/oauth2/jwks"),
     ] {
         let mut app_request = form(path, REFRESH);
@@ -355,6 +410,32 @@ async fn refuses_client_credentials_and_forms_loginflow_could_read_differently()
         "application/x-www-form-urlencoded; charset=UTF-8",
     )]);
     assert_eq!(gateway.forward(utf8).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_account_body_is_json_or_nothing() {
+    let server = login_flow(|_| Reply::ok("{}")).await;
+    let gateway = gateway_for(&server);
+    let path = "/v1/user/totp/setup";
+
+    let reply = gateway.forward(form(path, "code=1")).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(server.requests().len(), 0);
+
+    let reply = gateway.forward(request(Method::POST, path)).await;
+    assert_eq!(reply.status, StatusCode::OK, "no body, no content type");
+    let mut json = request(Method::POST, path);
+    json.headers = headers(&[
+        ("content-type", "application/json; charset=utf-8"),
+        ("authorization", "DPoP at"),
+        ("dpop", "proof"),
+    ]);
+    json.body = br#"{"issuer":"Acme"}"#.to_vec();
+    assert_eq!(gateway.forward(json).await.status, StatusCode::OK);
+    let last = server.last();
+    assert_eq!(last.body, r#"{"issuer":"Acme"}"#);
+    assert_eq!(last.header("authorization"), Some("DPoP at"));
+    assert_eq!(last.header("dpop"), Some("proof"), "the proof, untouched");
 }
 
 #[tokio::test]
